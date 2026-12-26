@@ -593,21 +593,46 @@ namespace stkq
         }
     }
 
+    void ComponentSearchRouteDEG::RouteOne(unsigned query, unsigned L, unsigned K,
+                                           const SearchSnapshot &snapshot, Index::VisitedList &visited,
+                                           std::vector<unsigned> &res)
+    {
+        std::priority_queue<Index::DEG_FurtherFirst> result;
+        SearchAtLayer(query, nullptr, 0, &visited, result, &snapshot, L);
+
+        std::priority_queue<Index::DEG_CloserFirst> nearest;
+        while (!result.empty())
+        {
+            const auto &candidate = result.top();
+            nearest.emplace(candidate.GetNode(), candidate.GetEmbDistance(),
+                            candidate.GetLocDistance(), candidate.GetDistance());
+            result.pop();
+        }
+        res.clear();
+        while (!nearest.empty() && res.size() < K)
+        {
+            res.push_back(nearest.top().GetNode()->GetId());
+            nearest.pop();
+        }
+    }
+
     void ComponentSearchRouteDEG::SearchAtLayer(unsigned qnode, Index::DEGNode *enterpoint, int level,
                                                 Index::VisitedList *visited_list,
-                                                std::priority_queue<Index::DEG_FurtherFirst> &result)
+                                                std::priority_queue<Index::DEG_FurtherFirst> &result,
+                                                const SearchSnapshot *snapshot, unsigned search_l)
     {
-        const auto L = index->getParam().get<unsigned>("L_search");
+        const auto L = snapshot ? search_l : index->getParam().get<unsigned>("L_search");
 
         std::priority_queue<Index::DEG_CloserFirst> candidates;
-        float alpha = index->get_alpha();
+        float alpha = snapshot ? index->getQueryWeightData()[qnode] : index->get_alpha();
         visited_list->Reset();
 
         bool m_first = false;
 
-        for (int i = 0; i < index->enterpoint_set.size(); i++)
+        const auto &entry_points = snapshot ? snapshot->entry_points : index->enterpoint_set;
+        for (unsigned entry : entry_points)
         {
-            Index::DEGNode *cur_node = index->DEG_nodes_[index->enterpoint_set[i]];
+            Index::DEGNode *cur_node = index->DEG_nodes_[entry];
             if (cur_node->GetId() == -1)
             {
                 continue;
@@ -620,12 +645,14 @@ namespace stkq
                                                          index->getBaseEmbData() + (size_t)cur_node->GetId() * index->getBaseEmbDim(),
                                                          index->getBaseEmbDim());
 
-            index->addDistCount();
+            if (!snapshot)
+                index->addDistCount();
 
             float cur_s_d = index->get_S_Dist()->compare(index->getQueryLocData() + (size_t)qnode * index->getBaseLocDim(),
                                                          index->getBaseLocData() + (size_t)cur_node->GetId() * index->getBaseLocDim(),
                                                          index->getBaseLocDim());
-            index->addDistCount();
+            if (!snapshot)
+                index->addDistCount();
 
             float cur_dist = alpha * cur_e_d + (1 - alpha) * cur_s_d;
 
@@ -643,10 +670,14 @@ namespace stkq
                 break;
 
             Index::DEGNode *candidate_node = candidate.GetNode();
-            std::unique_lock<std::mutex> lock(candidate_node->GetAccessGuard());
-            std::vector<Index::DEGSimpleNeighbor> &neighbors = candidate_node->GetSearchFriends();
+            std::unique_lock<std::mutex> lock(candidate_node->GetAccessGuard(), std::defer_lock);
+            if (!snapshot)
+                lock.lock();
+            const auto &neighbors = snapshot ? snapshot->neighbors[candidate_node->GetId()]
+                                             : candidate_node->GetSearchFriends();
             candidates.pop();
-            index->addHopCount();
+            if (!snapshot)
+                index->addHopCount();
             for (const auto &neighbor : neighbors)
             {
                 int neighbor_id = neighbor.id_;
@@ -707,7 +738,8 @@ namespace stkq
                                 float e_d = index->get_E_Dist()->compare(index->getQueryEmbData() + (size_t)qnode * index->getBaseEmbDim(),
                                                                          index->getBaseEmbData() + (size_t)neighbor_id * index->getBaseEmbDim(),
                                                                          index->getBaseEmbDim());
-                                index->addDistCount();
+                                if (!snapshot)
+                                    index->addDistCount();
 
                                 float d = alpha * e_d + (1 - alpha) * s_d;
 
@@ -737,7 +769,8 @@ namespace stkq
                                     float e_d = index->get_E_Dist()->compare(index->getQueryEmbData() + (size_t)qnode * index->getBaseEmbDim(),
                                                                              index->getBaseEmbData() + (size_t)neighbor_id * index->getBaseEmbDim(),
                                                                              index->getBaseEmbDim());
-                                    index->addDistCount();
+                                    if (!snapshot)
+                                        index->addDistCount();
 
                                     float d = alpha * e_d + (1 - alpha) * s_d;
 
@@ -764,7 +797,8 @@ namespace stkq
                                                                              index->getBaseLocData() + (size_t)neighbor_id * index->getBaseLocDim(),
                                                                              index->getBaseLocDim());
 
-                                    index->addDistCount();
+                                    if (!snapshot)
+                                        index->addDistCount();
 
                                     float d = alpha * e_d + (1 - alpha) * s_d;
 

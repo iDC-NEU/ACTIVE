@@ -136,31 +136,58 @@ namespace stkq
         return this;
     }
 
-    IndexBuilder *IndexBuilder::update(TYPE type, unsigned id_flag, Parameters &parameters)
+    IndexBuilder *IndexBuilder::update(TYPE type, unsigned id_flag, Parameters &parameters,
+                                      bool report_throughput)
     {
         s = std::chrono::high_resolution_clock::now();
-        ComponentUpdateDEG *a = nullptr;
-
         std::cout << "__UPDATE__" << std::endl;
-        a = new ComponentUpdateDEG(final_index_);
+        ComponentUpdateDEG component(final_index_);
         final_index_->current_rounds = parameters.get<unsigned>("current_rounds");
+        std::string method_name = "active";
+        try { method_name = parameters.get<std::string>("update_method"); }
+        catch (const std::invalid_argument &) {}
+        const auto method = parse_update_method(method_name);
+        std::cout << "Update method " << method_name << std::endl;
         switch (id_flag)
         {
         case 0:
-            a->Insert();
+            component.Insert(method);
             break;
         case 1:
-            a->Delete();
+            component.Delete(method);
             break;
         case 2:
-            a->Update();
+            component.Update(method, report_throughput);
             break;
         }
         e = std::chrono::high_resolution_clock::now();
         std::cout << "__UPDATE FINISH__" << std::endl;
-        delete a;
         // auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(e - s).count();
         return this;
+    }
+
+    std::shared_ptr<const SearchSnapshot> IndexBuilder::make_search_snapshot() const
+    {
+        auto snapshot = std::make_shared<SearchSnapshot>();
+        snapshot->entry_points = final_index_->enterpoint_set;
+        const auto end = final_index_->getActiveIndexLen();
+        snapshot->neighbors.resize(end);
+        for (unsigned id = 0; id < end; ++id)
+        {
+            auto *node = final_index_->DEG_nodes_[id];
+            if (!node->GetDelete())
+                snapshot->neighbors[id] = node->GetSearchFriends();
+        }
+        return snapshot;
+    }
+
+    void IndexBuilder::search_one(unsigned query, unsigned L, unsigned K, const SearchSnapshot &snapshot,
+                                  Index::VisitedList &visited, std::vector<unsigned> &result) const
+    {
+        if (query >= final_index_->getQueryLen() || !K || L < K)
+            throw std::invalid_argument("Invalid query ID or search limits");
+        ComponentSearchRouteDEG route(final_index_);
+        route.RouteOne(query, L, K, snapshot, visited, result);
     }
 
     IndexBuilder *IndexBuilder::update2search()
@@ -565,8 +592,8 @@ namespace stkq
             unsigned id_flag =
                 parame.get<unsigned>("id_flag");
             int average_neighbor_size = 0, eff_size = final_index_->getBaseLen();
-            if (id_flag == 0)
-                eff_size = static_cast<int>(eff_size * 0.5);
+            if (id_flag == 0 || id_flag == 2)
+                eff_size = final_index_->getBaseLen() / 2;
             final_index_->DEG_nodes_.resize(final_index_->getBaseLen());
             unsigned max_m = parame.get<unsigned>("max_m");
             for (unsigned i = 0; i < final_index_->getBaseLen(); i++)
@@ -576,10 +603,14 @@ namespace stkq
             unsigned enterpoint_id, enterpoint_size;
             final_index_->enterpoint_set.clear();
             in.read((char *)&enterpoint_size, sizeof(unsigned));
+            if (id_flag == 2 && (!in || !enterpoint_size || enterpoint_size > eff_size))
+                throw std::runtime_error("Invalid initial sliding index header");
             std::cout << "enterpoint id size: " << enterpoint_size << std::endl;
             for (unsigned i = 0; i < enterpoint_size; i++)
             {
                 in.read((char *)&enterpoint_id, sizeof(unsigned));
+                if (id_flag == 2 && (!in || enterpoint_id >= eff_size))
+                    throw std::runtime_error("Sliding entry point outside initial window");
                 final_index_->enterpoint_set.push_back(enterpoint_id);
                 std::cout << " " << enterpoint_id;
             }
@@ -594,8 +625,12 @@ namespace stkq
                 }
                 unsigned node_id, neighbor_size;
                 in.read((char *)&node_id, sizeof(unsigned));
+                if (id_flag == 2 && (!in || node_id != i))
+                    throw std::runtime_error("Expected a complete prefix index for sliding updates");
                 final_index_->DEG_nodes_[i]->SetId(node_id);
                 in.read((char *)&neighbor_size, sizeof(unsigned));
+                if (id_flag == 2 && (!in || neighbor_size > eff_size))
+                    throw std::runtime_error("Invalid sliding index adjacency list");
                 average_neighbor_size = average_neighbor_size + neighbor_size;
                 if (neighbor_size < 20)
                     three_++;
@@ -611,6 +646,8 @@ namespace stkq
 
                     unsigned range_size;
                     in.read((char *)&range_size, sizeof(unsigned));
+                    if (id_flag == 2 && (!in || neighbor_id >= eff_size))
+                        throw std::runtime_error("Sliding index neighbor outside initial window");
                     std::vector<std::pair<int8_t, int8_t>> use_range;
                     use_range.reserve(range_size + 1);
                     for (unsigned t = 0; t < range_size; t++)
@@ -624,6 +661,8 @@ namespace stkq
                 }
                 final_index_->DEG_nodes_[i]->SetSearchFriends(neighbors);
             }
+            if (id_flag == 2 && (!in || in.peek() != std::char_traits<char>::eof()))
+                throw std::runtime_error("Sliding updates require an index over the first half of the base");
             final_index_->avg_nbrs = average_neighbor_size / eff_size;
             final_index_->setActiveIndexLen(eff_size);
             std::cout << "Active Num: " << eff_size << std::endl;

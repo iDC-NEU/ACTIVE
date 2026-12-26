@@ -36,6 +36,13 @@ namespace stkq
             }
         }
 
+        template <typename T>
+        inline T get(const std::string &name, T fallback) const
+        {
+            auto item = params.find(name);
+            return item == params.end() ? fallback : ConvertStrToValue<T>(item->second);
+        }
+
         inline std::string toString() const
         {
             std::string res;

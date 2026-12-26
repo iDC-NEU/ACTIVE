@@ -4,9 +4,11 @@
 #include <string>
 #include <vector>
 #include <sstream>
+#include <cmath>
 
 #include "parameters.h"
 #include "policy.h"
+#include "update_method.h"
 
 //////////////////////////////////////////////////////////////
 // split helper
@@ -86,8 +88,8 @@ void DEG(stkq::Parameters &parameters)
     builder.peak_memory_footprint();
 
     std::cout << "\n====================================\n"
-                 " Multi-Round Streaming Delete Start\n"
-                 " Total Rounds: "
+              << (id_flag == 2 ? " Sliding Update Start\n" : " Multi-Round Streaming Delete Start\n")
+              << " Total Rounds: "
               << trace_files.size()
               << "\n====================================\n";
 
@@ -128,9 +130,16 @@ void DEG(stkq::Parameters &parameters)
 
         // builder.update_graph(parameters);
         auto fut = builder.update_graph_async(parameters);
-        while (!builder.final_index_->is_search_graph_finished.load(std::memory_order_acquire))
+        if (id_flag == 2)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            fut.get();
+            if (builder.active_nodes != builder.final_index_->getBaseLen() / 2)
+                throw std::runtime_error("Sliding update changed the live window size");
+        }
+        else
+        {
+            while (!builder.final_index_->is_search_graph_finished.load(std::memory_order_acquire))
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         builder.final_index_->is_search_graph_finished.store(false, std::memory_order_release);
         std::cout << "search graph update over!" << std::endl;
@@ -191,20 +200,55 @@ int main(int argc, char **argv)
      * id_flag
      */
 
-    if (argc < 9)
+    std::string update_method = "active";
+    double cl_1 = 1.0 / 3.0;
+    double cl_2 = 0.5;
+    try
     {
-        std::cout << "\nUsage:\n"
-                     "./update_multi graph base_emb base_loc "
-                     "trace1 [trace2 ...] "
-                     "ef max_edges threads id_flag\n";
-
-        return -1;
+        while (argc >= 3)
+        {
+            const std::string option = argv[argc - 2];
+            if (option == "--update-method")
+                update_method = argv[argc - 1];
+            else if (option == "--cl-1" || option == "--cl-2")
+            {
+                const std::string text = argv[argc - 1];
+                size_t consumed = 0;
+                const double value = std::stod(text, &consumed);
+                if (consumed != text.size())
+                    throw std::invalid_argument("Invalid CL value");
+                if (option == "--cl-1") cl_1 = value;
+                else cl_2 = value;
+            }
+            else if (option.rfind("--", 0) == 0)
+                throw std::invalid_argument("Unknown option " + option);
+            else break;
+            argc -= 2;
+        }
+        stkq::parse_update_method(update_method);
+        if (!std::isfinite(cl_1) || !std::isfinite(cl_2) ||
+            cl_1 < 0 || cl_2 > 1 || cl_1 > cl_2)
+            throw std::invalid_argument("Require finite 0 <= cl_1 <= cl_2 <= 1");
+    }
+    catch (const std::exception &error)
+    {
+        std::cerr << error.what() << std::endl;
+        return 1;
+    }
+    if (argc < 17 || (argc - 15) % 2 != 0)
+    {
+        std::cerr << "Usage: " << argv[0]
+                  << " graph base1 base2 trace... gt... ef max_edges threads id_flag"
+                  << " L K angle alpha query1 query2"
+                  << " [--update-method active|deg|deg_freshdiskann]"
+                  << " [--cl-1 value] [--cl-2 value]" << std::endl;
+        return 1;
     }
     std::cout << "Argc Num: " << argc << std::endl;
 
     constexpr int tail = 10;
 
-    int num_traces = (argc - 4 - tail) / 2;
+    int num_traces = (argc - 5 - tail) / 2;
     int num_gt = num_traces + 1;
 
     if (num_traces <= 0)
@@ -214,7 +258,7 @@ int main(int argc, char **argv)
     }
 
     //////////////////////////////////////////////////////////
-    // 拼接 CSV（关键！！）
+    // Trace and ground-truth path lists
     //////////////////////////////////////////////////////////
     //////////////////////////////////////////////////////////
 
@@ -253,6 +297,10 @@ int main(int argc, char **argv)
     //////////////////////////////////////////////////////////
 
     stkq::Parameters parameters;
+    parameters.set<std::string>("update_method", update_method);
+    parameters.set<float>("delta_1", static_cast<float>(1.0 - cl_1));
+    parameters.set<float>("delta_2", static_cast<float>(1.0 - cl_2));
+    std::cout << "CL_1 " << cl_1 << ", CL_2 " << cl_2 << std::endl;
 
     parameters.set<std::string>("exc_type", "update");
     parameters.set<unsigned>("update_rounds", num_traces);
@@ -276,7 +324,6 @@ int main(int argc, char **argv)
     parameters.set<std::string>("query_emb", query_emb);
     parameters.set<std::string>("query_loc", query_loc);
 
-    // ⭐⭐⭐⭐⭐ 核心修复
     parameters.set<std::string>(
         "trace_files",
         trace_csv);
@@ -289,7 +336,15 @@ int main(int argc, char **argv)
     // RUN
     //////////////////////////////////////////////////////////
 
-    DEG(parameters);
+    try
+    {
+        DEG(parameters);
+    }
+    catch (const std::exception &error)
+    {
+        std::cerr << "Update failed: " << error.what() << std::endl;
+        return 1;
+    }
 
     return 0;
 }

@@ -18,8 +18,6 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
-#define ANGLE 10
-#define pruneopt 1
 namespace stkq
 {
     void ComponentInitRTree::InitInner()
@@ -926,8 +924,11 @@ namespace stkq
         index->m_ = index->max_m_;
         index->ef_construction_ = index->getParam().get<unsigned>("ef_construction");
         index->n_threads_ = index->getParam().get<unsigned>("n_threads");
-        std::cout << "Threads: " << index->n_threads_ << ", Angle: " << ANGLE << std::endl;
-        index->cmp_counts.assign(index->n_threads_, 0);
+        index->angle = index->getParam().get<int>("angle", 10);
+        pruneopt_ = index->getParam().get<int>("pruneopt", 1) != 0;
+        std::cout << "Threads: " << index->n_threads_ << ", pruneopt: " << pruneopt_
+                  << ", Angle: " << (pruneopt_ ? std::to_string(index->angle) : "unused") << std::endl;
+        index->cmp_counts.assign(index->n_threads_ + 1, 0);
         index->mult = index->getParam().get<int>("mult");
         index->level_mult_ = index->mult > 0 ? index->mult : (1 / log(1.0 * index->max_m_));
     }
@@ -1050,8 +1051,8 @@ namespace stkq
         int poolsize = pool.size();
         ComponentDEGPruneHeuristic *a = new ComponentDEGPruneHeuristic(index);
         std::vector<Index::DEGNeighbor> result;
-        if (pruneopt)
-            a->DEG2NeighborOPT(qnode->GetId(), qnode->GetMaxM(), pool, result, ANGLE, tid);
+        if (pruneopt_)
+            a->DEG2NeighborOPT(qnode->GetId(), qnode->GetMaxM(), pool, result, index->angle, tid);
         else
             a->DEG2Neighbor(qnode->GetId(), qnode->GetMaxM(), pool, result, tid);
 
@@ -1167,8 +1168,8 @@ namespace stkq
         }
         neighbors.clear();
         ComponentDEGPruneHeuristic *a = new ComponentDEGPruneHeuristic(index);
-        if (pruneopt)
-            a->DEG2NeighborOPT(source->GetId(), source->GetMaxM(), tempres, result, ANGLE, tid);
+        if (pruneopt_)
+            a->DEG2NeighborOPT(source->GetId(), source->GetMaxM(), tempres, result, index->angle, tid);
         else
             a->DEG2Neighbor(source->GetId(), source->GetMaxM(), tempres, result, tid);
         source->SetFriends(result);

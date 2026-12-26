@@ -7,6 +7,7 @@
 
 #include "parameters.h"
 #include "policy.h"
+#include "update_method.h"
 
 //////////////////////////////////////////////////////////////
 // split helper
@@ -192,20 +193,31 @@ int main(int argc, char **argv)
      * id_flag
      */
 
-    if (argc < 9)
+    std::string update_method = "active";
+    if (argc >= 3 && std::string(argv[argc - 2]) == "--update-method")
     {
-        std::cout << "\nUsage:\n"
-                     "./update_multi graph base_emb base_loc "
-                     "trace1 [trace2 ...] "
-                     "ef max_edges threads id_flag\n";
-
-        return -1;
+        update_method = argv[argc - 1];
+        argc -= 2;
+    }
+    try { stkq::parse_update_method(update_method); }
+    catch (const std::invalid_argument &error)
+    {
+        std::cerr << error.what() << std::endl;
+        return 1;
+    }
+    if (argc < 17 || (argc - 15) % 2 != 0)
+    {
+        std::cerr << "Usage: " << argv[0]
+                  << " graph base1 base2 trace... gt... ef max_edges threads id_flag"
+                  << " L K angle alpha query1 query2"
+                  << " [--update-method active|deg|deg_freshdiskann]" << std::endl;
+        return 1;
     }
     std::cout << "Argc Num: " << argc << std::endl;
 
     constexpr int tail = 10;
 
-    int num_traces = (argc - 4 - tail) / 2;
+    int num_traces = (argc - 5 - tail) / 2;
     int num_gt = num_traces + 1;
 
     if (num_traces <= 0)
@@ -215,7 +227,7 @@ int main(int argc, char **argv)
     }
 
     //////////////////////////////////////////////////////////
-    // 拼接 CSV（关键！！）
+    // Trace and ground-truth path lists
     //////////////////////////////////////////////////////////
     //////////////////////////////////////////////////////////
 
@@ -254,6 +266,7 @@ int main(int argc, char **argv)
     //////////////////////////////////////////////////////////
 
     stkq::Parameters parameters;
+    parameters.set<std::string>("update_method", update_method);
 
     parameters.set<std::string>("exc_type", "update");
     parameters.set<unsigned>("update_rounds", num_traces);
@@ -277,7 +290,6 @@ int main(int argc, char **argv)
     parameters.set<std::string>("query_emb", query_emb);
     parameters.set<std::string>("query_loc", query_loc);
 
-    // ⭐⭐⭐⭐⭐ 核心修复
     parameters.set<std::string>(
         "trace_files",
         trace_csv);

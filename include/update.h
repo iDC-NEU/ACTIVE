@@ -3,6 +3,7 @@
 
 #include "index.h"
 #include "component.h"
+#include "update_method.h"
 
 #include <atomic>
 namespace stkq
@@ -26,10 +27,11 @@ namespace stkq
                 delete a;
         }
         void Update() override;
+        void Update(UpdateMethod method, bool report_throughput = true);
 
-        void Insert();
+        void Insert(UpdateMethod method = UpdateMethod::Active);
 
-        void Delete();
+        void Delete(UpdateMethod method = UpdateMethod::Active);
         inline void SetInNBR_CSR_Optimized()
         {
             size_t N = index->getBaseLen();
@@ -249,8 +251,18 @@ namespace stkq
 
     private:
         void EntryInner();
+        void EnsureLiveEntryPoints();
+        bool sliding_ = false;
 
-        void InsertNode(Index::DEGNode *insert_node, Index::VisitedList *visited_list, int tid);
+        void InsertNode(Index::DEGNode *insert_node, Index::VisitedList *visited_list, int tid, UpdateMethod method = UpdateMethod::Active);
+
+        void Delete_reinsert();
+        void Delete_freshdiskann();
+        void UpdateInNeighbor();
+        void UpdateIn_Out_Neighbor();
+        void ReInsertNode_in(Index::DEGNode *node, Index::VisitedList *visited_list);
+        void LinkUpdateReInsert(Index::DEGNode *source, Index::DEGNode *target,
+                                float e_dist, float s_dist);
 
         void DeleteComputeInNeighbor();
 
@@ -270,7 +282,7 @@ namespace stkq
 
         void UpdateEnterpointSet();
 
-        void Link(Index::DEGNode *source, Index::DEGNode *target, int level, float e_dist, float s_dist, int tid);
+        void Link(Index::DEGNode *source, Index::DEGNode *target, int level, float e_dist, float s_dist, int tid, UpdateMethod method = UpdateMethod::Active);
 
         void LinkUpdate(Index::DEGNode *source, Index::DEGNode *target, int level, float e_dist, float s_dist);
 

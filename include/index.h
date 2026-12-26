@@ -1202,6 +1202,12 @@ namespace stkq
         float *emb_center, *loc_center;
     };
 
+    struct SearchSnapshot
+    {
+        std::vector<unsigned> entry_points;
+        std::vector<std::vector<DEG::DEGSimpleNeighbor>> neighbors;
+    };
+
     class Index : public NNDescent, public NSW, public HNSW, public SSG, public NSG, public DEG, public baseline4
     {
     public:

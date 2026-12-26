@@ -156,60 +156,112 @@ namespace stkq
 
   void ComponentUpdateDEG::Update()
   {
-    EntryInner();
+    Update(UpdateMethod::Active);
+  }
 
-    std::chrono::high_resolution_clock::time_point s;
-    std::chrono::high_resolution_clock::time_point e;
-    std::chrono::duration<double> time;
-    s = std::chrono::high_resolution_clock::now();
+  void ComponentUpdateDEG::EnsureLiveEntryPoints()
+  {
+    RemoveFromEntryPoints();
+    if (!index->DEG_enterpoints.empty())
+      return;
+    for (unsigned i = 0; i < index->getActiveIndexLen() && index->DEG_enterpoints.size() < 8; ++i)
+    {
+      auto *node = index->DEG_nodes_[i];
+      if (node && !node->GetDelete())
+        index->DEG_enterpoints.push_back(node);
+    }
+  }
+
+  void ComponentUpdateDEG::Update(UpdateMethod method, bool report_throughput)
+  {
+    const unsigned batch = index->getUpdateLen();
+    const unsigned upper = index->getActiveIndexLen();
+    const unsigned window = index->getBaseLen() / 2;
+    const auto *removed = index->getDeleteData();
+    const auto *added = index->getInsertData();
+    if (!batch || batch >= window || upper < window || upper > index->getBaseLen() ||
+        batch > index->getBaseLen() - upper || !removed || !added)
+      throw std::invalid_argument("Invalid sliding batch or exhausted base");
+    // The live window is [upper - window, upper). Validate both lists before mutation.
+    for (unsigned i = 0; i < batch; ++i)
+    {
+      if (removed[i] < 0 || added[i] < 0 ||
+          static_cast<unsigned>(removed[i]) != upper - window + i ||
+          static_cast<unsigned>(added[i]) != upper + i ||
+          index->DEG_nodes_[removed[i]]->GetDelete())
+        throw std::invalid_argument("Sliding trace must drop the oldest IDs and append the next IDs");
+    }
+
+    sliding_ = true;
+    EntryInner();
+    const auto start = std::chrono::steady_clock::now();
+    switch (method)
+    {
+    case UpdateMethod::Active:
+      Delete_multirepair_pf();
+      break;
+    case UpdateMethod::Deg:
+      Delete_reinsert();
+      break;
+    case UpdateMethod::DegFreshDiskann:
+      Delete_freshdiskann();
+      break;
+    }
+    EnsureLiveEntryPoints();
+
+    // load_graph reserves one node per base ID, including the unused suffix.
 #pragma omp parallel
     {
-      auto *visited_list = new Index::VisitedList(index->getBaseLen());
-      auto insert_data = index->getInsertData();
+      Index::VisitedList visited(index->getBaseLen());
 #pragma omp for schedule(dynamic, 128)
-      for (size_t i = 0; i < index->getUpdateLen(); i++)
-      {
-        auto id = static_cast<int>(insert_data[i]);
-        auto *qnode = new Index::DEGNode(id, index->max_m_);
-        index->DEG_nodes_[id] = qnode;
-        InsertNode(qnode, visited_list, -1);
-      }
-      delete visited_list;
+      for (unsigned i = 0; i < batch; ++i)
+        InsertNode(index->DEG_nodes_[added[i]], &visited, -1, method);
     }
-    e = std::chrono::high_resolution_clock::now();
-    time = e - s;
-    std::cout << "insert " << index->getUpdateLen() << " entries "
-              << "TOTAL INSERT TIME: " << time.count() << "s INSERT LATENCY "
-              << 1000 * time.count() / index->getUpdateLen() << "ms" << std::endl;
-    s = std::chrono::high_resolution_clock::now();
-    DeleteComputeInNeighbor();
-    e = std::chrono::high_resolution_clock::now();
-    time = e - s;
-    std::cout << "delete " << index->getUpdateLen() << " entries "
-              << "TOTAL DELETE TIME: " << time.count() << "s DELETE LATENCY "
-              << 1000 * time.count() / index->getUpdateLen() << "ms" << std::endl;
+    index->setActiveIndexLen(upper + batch);
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start).count();
+    if (report_throughput)
+      std::cout << "Update OPS: " << (2.0 * batch / seconds) << std::endl;
+
+    EnsureLiveEntryPoints();
+    index->enterpoint_set.clear();
+    for (const auto *node : index->DEG_enterpoints)
+      index->enterpoint_set.push_back(node->GetId());
+    delete[] index->emb_center;
+    delete[] index->loc_center;
+    index->emb_center = nullptr;
+    index->loc_center = nullptr;
+    sliding_ = false;
   }
 
   void ComponentUpdateDEG::InsertNode(Index::DEGNode *insert_node,
-                                      Index::VisitedList *visited_list, int tid)
+                                      Index::VisitedList *visited_list, int tid, UpdateMethod method)
   {
     std::vector<DEGNNDescentNeighbor> pool;
     SearchAtLayer(insert_node, visited_list, pool, tid);
     std::vector<Index::DEGNeighbor> result;
-    a->DEG2NeighborOPT(insert_node->GetId(), insert_node->GetMaxM(), pool,
-                       result, index->angle, tid);
+    if (method == UpdateMethod::Deg || method == UpdateMethod::DegFreshDiskann)
+      a->DEG2Neighbor(insert_node->GetId(), insert_node->GetMaxM(), pool, result, tid);
+    else
+      a->DEG2NeighborOPT(insert_node->GetId(), insert_node->GetMaxM(), pool,
+                         result, index->angle, tid);
 
+    if (sliding_)
+      result.erase(std::remove_if(result.begin(), result.end(), [this](const auto &edge) {
+        return edge.id_ >= index->getBaseLen() || !index->DEG_nodes_[edge.id_] ||
+               index->DEG_nodes_[edge.id_]->GetDelete();
+      }), result.end());
     for (size_t j = 0; j < result.size(); j++)
     {
       auto *neighbor = index->DEG_nodes_[result[j].id_];
       Link(neighbor, insert_node, 0, result[j].emb_distance_,
-           result[j].geo_distance_, tid);
+           result[j].geo_distance_, tid, method);
     }
     insert_node->SetFriends(result);
     UpdateEnterpointSet(insert_node);
   }
 
-  void ComponentUpdateDEG::Insert()
+  void ComponentUpdateDEG::Insert(UpdateMethod method)
   {
     EntryInner();
     std::cout << "Start Nodes= " << index->getInsertData()[0] << " ~ " << index->getInsertData()[index->getUpdateLen() - 1] << " from " << index->getActiveIndexLen() << std::endl;
@@ -229,7 +281,7 @@ namespace stkq
         auto id = static_cast<int>(insert_data[i]);
         auto *qnode = new Index::DEGNode(id, index->max_m_);
         index->DEG_nodes_[id] = qnode;
-        InsertNode(qnode, visited_list, -1);
+        InsertNode(qnode, visited_list, -1, method);
         if (i % 100000 == 0)
         {
           std::cout << "inserting " << i << " / " << index->getUpdateLen()
@@ -246,7 +298,7 @@ namespace stkq
       cmp_count += index->cmp_counts[i];
     long long e_times = index->get_E_Dist()->get_count();
     long long s_times = index->get_S_Dist()->get_count();
-    std::cout << "delete cmp counts: " << cmp_count << " " << e_times << " " << s_times << " " << e_times + s_times << std::endl;
+    std::cout << "insert cmp counts: " << cmp_count << " " << e_times << " " << s_times << " " << e_times + s_times << std::endl;
 
     std::cout << "insert " << index->getUpdateLen() << " entries "
               << "TOTAL INSERT TIME: " << time.count() << "s DELETE LATENCY "
@@ -263,7 +315,7 @@ namespace stkq
     }
   }
 
-  void ComponentUpdateDEG::Delete()
+  void ComponentUpdateDEG::Delete(UpdateMethod method)
   {
     EntryInner();
     std::chrono::high_resolution_clock::time_point s;
@@ -271,34 +323,50 @@ namespace stkq
     std::chrono::duration<double> time;
 
     s = std::chrono::high_resolution_clock::now();
-    std::cout << "Delete_multi_pf Start!" << std::endl;
-    Delete_multirepair_pf();
-    std::cout << "Delete_multi_pf End!" << std::endl;
-    double total = update_in_one.load() + update_in_two.load() + update_reinsert.load();
-    if (total == 0)
-      total = 1;
-
-    auto percent = [&](std::atomic<unsigned> &v)
+    if (method == UpdateMethod::Deg)
     {
-      return v.load() * 100.0 / total;
-    };
-    std::cout << "Update In_Nbrs_Size: " << total
-              << " one_in_size: " << update_in_one.load()
-              << " (" << percent(update_in_one) << "%)"
-              << " two_in_size: " << update_in_two.load()
-              << " (" << percent(update_in_two) << "%)"
-              << " reinsert_size: " << update_reinsert.load()
-              << " (" << percent(update_reinsert) << "%)"
-              << std::endl;
+      std::cout << "Delete_reinsert Start!" << std::endl;
+      Delete_reinsert();
+      std::cout << "Delete_reinsert End!" << std::endl;
+    }
+    else if (method == UpdateMethod::DegFreshDiskann)
+    {
+      std::cout << "Delete_freshdiskann Start!" << std::endl;
+      Delete_freshdiskann();
+      std::cout << "Delete_freshdiskann End!" << std::endl;
+    }
+    else
+    {
+      std::cout << "Delete_multi_pf Start!" << std::endl;
+      Delete_multirepair_pf();
+      std::cout << "Delete_multi_pf End!" << std::endl;
+      double total = update_in_one.load() + update_in_two.load() + update_reinsert.load();
+      if (total == 0)
+        total = 1;
+
+      auto percent = [&](std::atomic<unsigned> &v)
+      {
+        return v.load() * 100.0 / total;
+      };
+      std::cout << "Update In_Nbrs_Size: " << total
+                << " one_in_size: " << update_in_one.load()
+                << " (" << percent(update_in_one) << "%)"
+                << " two_in_size: " << update_in_two.load()
+                << " (" << percent(update_in_two) << "%)"
+                << " reinsert_size: " << update_reinsert.load()
+                << " (" << percent(update_reinsert) << "%)"
+                << std::endl;
+    }
 
     e = std::chrono::high_resolution_clock::now();
     time = e - s;
     long long cmp_count = 0;
-    // long long e_times = index->get_E_Dist()->get_count();
-    // long long s_times = index->get_S_Dist()->get_count();
+    long long e_times = index->get_E_Dist()->get_count();
+    long long s_times = index->get_S_Dist()->get_count();
     for (int i = 0; i < index->cmp_counts.size(); i++)
       cmp_count += index->cmp_counts[i];
-    std::cout << "delete cmp counts: " << cmp_count << std::endl;
+    std::cout << "delete cmp counts: " << cmp_count << " " << e_times << " " << s_times << " " << e_times + s_times << std::endl;
+
     std::cout << "delete " << index->getUpdateLen() << " entries "
               << "TOTAL DELETE TIME: " << time.count() << "s DELETE LATENCY "
               << 1000.0 * time.count() / index->getUpdateLen() << "ms "
@@ -318,6 +386,156 @@ namespace stkq
 
 
 
+  void ComponentUpdateDEG::Delete_reinsert()
+  {
+    UpdateInNeighbor();
+  }
+
+  void ComponentUpdateDEG::Delete_freshdiskann()
+  {
+    UpdateIn_Out_Neighbor();
+  }
+
+  void ComponentUpdateDEG::UpdateInNeighbor()
+  {
+    std::unordered_set<unsigned> deleted;
+    auto data = index->getDeleteData();
+    for (size_t i = 0; i < index->getUpdateLen(); ++i)
+    {
+      unsigned id = data[i];
+      deleted.insert(id);
+      index->DEG_nodes_[id]->SetDelete(true);
+    }
+    std::vector<unsigned> affected;
+    for (size_t i = 0; i < index->getActiveIndexLen(); ++i)
+    {
+      auto *node = index->DEG_nodes_[i];
+      if (node->GetDelete()) continue;
+      for (const auto &neighbor : node->GetFriends())
+      {
+        if (deleted.count(neighbor.id_))
+        {
+          affected.push_back(i);
+          break;
+        }
+      }
+    }
+    for (auto id : deleted) RemoveFromEntryPoints(id);
+    if (sliding_) EnsureLiveEntryPoints();
+#pragma omp parallel
+    {
+      auto *visited = new Index::VisitedList(index->getBaseLen());
+#pragma omp for schedule(dynamic, 128)
+      for (size_t i = 0; i < affected.size(); ++i)
+        ReInsertNode_in(index->DEG_nodes_[affected[i]], visited);
+      delete visited;
+    }
+  }
+
+  void ComponentUpdateDEG::ReInsertNode_in(Index::DEGNode *node,
+                                          Index::VisitedList *visited_list)
+  {
+    std::vector<DEGNNDescentNeighbor> pool, candidates;
+    std::vector<Index::DEGNeighbor> result;
+    SearchAtLayer(node, visited_list, pool);
+    for (const auto &neighbor : pool)
+    {
+      if (neighbor.id_ == node->GetId() || index->DEG_nodes_[neighbor.id_]->GetDelete())
+        continue;
+      candidates.emplace_back(neighbor.id_, neighbor.emb_distance_, neighbor.geo_distance_,
+                              neighbor.flag, neighbor.layer_);
+    }
+
+    a->DEG2Neighbor(node->GetId(), node->GetMaxM(), candidates, result, -1);
+    {
+      std::unique_lock<std::mutex> lock(node->GetAccessGuard());
+      node->SetFriends(result);
+      UpdateEnterpointSet(node);
+    }
+    for (const auto &neighbor : result)
+    {
+      auto *target = index->DEG_nodes_[neighbor.id_];
+      if (!target->GetDelete())
+        LinkUpdateReInsert(target, node, neighbor.emb_distance_, neighbor.geo_distance_);
+    }
+  }
+
+  void ComponentUpdateDEG::LinkUpdateReInsert(Index::DEGNode *source,
+                                             Index::DEGNode *target,
+                                             float e_dist, float s_dist)
+  {
+    std::unique_lock<std::mutex> lock(source->GetAccessGuard());
+    std::vector<DEGNNDescentNeighbor> candidates;
+    std::vector<Index::DEGNeighbor> result;
+    candidates.emplace_back(target->GetId(), e_dist, s_dist, true, -1);
+    for (const auto &neighbor : source->GetFriends())
+    {
+      if (neighbor.id_ == target->GetId()) return;
+      candidates.emplace_back(neighbor.id_, neighbor.emb_distance_, neighbor.geo_distance_, true, -1);
+    }
+    a->DEG2Neighbor(source->GetId(), source->GetMaxM(), candidates, result, -1);
+    source->SetFriends(result);
+  }
+
+  void ComponentUpdateDEG::UpdateIn_Out_Neighbor()
+  {
+    auto data = index->getDeleteData();
+    for (size_t i = 0; i < index->getUpdateLen(); ++i)
+    {
+      unsigned id = data[i];
+      index->DEG_nodes_[id]->SetDelete(true);
+      RemoveFromEntryPoints(id);
+    }
+#pragma omp parallel
+    {
+      int tid = omp_get_thread_num();
+#pragma omp for schedule(dynamic, 128)
+      for (size_t i = 0; i < index->getActiveIndexLen(); ++i)
+      {
+        auto *node = index->DEG_nodes_[i];
+        if (node->GetDelete()) continue;
+        auto neighbors = node->GetFriends();
+        bool affected = false;
+        std::unordered_set<unsigned> seen;
+        std::vector<DEGNNDescentNeighbor> candidates;
+        std::vector<Index::DEGNeighbor> result;
+        for (const auto &neighbor : neighbors)
+        {
+          auto *neighbor_node = index->DEG_nodes_[neighbor.id_];
+          if (neighbor_node->GetDelete())
+          {
+            affected = true;
+            std::unique_lock<std::mutex> lock(neighbor_node->GetAccessGuard());
+            for (const auto &replacement : neighbor_node->GetFriends())
+            {
+              if (index->DEG_nodes_[replacement.id_]->GetDelete()) continue;
+              if (!seen.insert(replacement.id_).second || replacement.id_ == i) continue;
+              float ed = index->get_E_Dist()->compare(
+                  index->getBaseEmbData() + (size_t)replacement.id_ * index->getBaseEmbDim(),
+                  index->getBaseEmbData() + i * index->getBaseEmbDim(), index->getBaseEmbDim());
+              float sd = index->get_S_Dist()->compare(
+                  index->getBaseLocData() + (size_t)replacement.id_ * index->getBaseLocDim(),
+                  index->getBaseLocData() + i * index->getBaseLocDim(), index->getBaseLocDim());
+              index->cmp_counts[tid] += 2;
+              candidates.emplace_back(replacement.id_, ed, sd, true, -1);
+            }
+          }
+          else if (seen.insert(neighbor.id_).second && neighbor.id_ != i)
+            candidates.emplace_back(neighbor.id_, neighbor.emb_distance_, neighbor.geo_distance_, true, -1);
+        }
+        if (affected)
+        {
+          a->DEG2Neighbor(node->GetId(), node->GetMaxM(), candidates, result, -1);
+          {
+            std::unique_lock<std::mutex> lock(node->GetAccessGuard());
+            node->SetFriends(result);
+          }
+          UpdateEnterpointSet(node);
+        }
+      }
+    }
+  }
+
   void ComponentUpdateDEG::Delete_multirepair_pf()
   {
 
@@ -325,6 +543,9 @@ namespace stkq
     std::chrono::high_resolution_clock::time_point s;
     std::chrono::high_resolution_clock::time_point e;
     std::chrono::duration<double> time;
+    const float delta_1 = index->getParam().get<float>("delta_1");
+    const float delta_2 = index->getParam().get<float>("delta_2");
+    std::cout << "Delta_1 " << delta_1 << ", Delta_2 " << delta_2 << std::endl;
     // init reverse graph
     s = std::chrono::high_resolution_clock::now();
     if (!index->current_rounds)
@@ -365,6 +586,7 @@ namespace stkq
       }
       RemoveFromEntryPoints(delete_ids[i]);
     }
+    if (sliding_) EnsureLiveEntryPoints();
     e = std::chrono::high_resolution_clock::now();
 
     time = e - s;
@@ -426,7 +648,7 @@ namespace stkq
           }
         }
         int nbrs_size = tempres.size();
-        if (qnode->GetInNeighbor().size() != 0 && nbrs_size >= int(qnode->GetMaxM() * 2 / 3))
+        if (qnode->GetInNeighbor().size() != 0 && nbrs_size >= int(qnode->GetMaxM() * delta_1))
         {
           // one_in
           // get active in_nbrs
@@ -444,7 +666,7 @@ namespace stkq
             }
           }
         }
-        else if (qnode->GetInNeighbor().size() != 0 && nbrs_size >= int(qnode->GetMaxM() / 2) && nbrs_size < int(qnode->GetMaxM() * 2 / 3))
+        else if (qnode->GetInNeighbor().size() != 0 && nbrs_size >= int(qnode->GetMaxM() * delta_2) && nbrs_size < int(qnode->GetMaxM() * delta_1))
         {
           // double_fresh
           // get active in_nbrs
@@ -595,7 +817,9 @@ namespace stkq
           }
         }
 
-        a->DEG2NeighborOPT(qnode->GetId(), qnode->GetMaxM(), tempres, result, index->angle, tid);
+        // Sliding runs collect throughput and recall without per-thread pruning counts.
+        a->DEG2NeighborOPT(qnode->GetId(), qnode->GetMaxM(), tempres, result,
+                           index->angle, sliding_ ? -1 : tid);
         for (auto &res : result)
         {
           if (index->DEG_nodes_[res.id_]->GetDelete())
@@ -1229,7 +1453,7 @@ namespace stkq
 
 
   void ComponentUpdateDEG::Link(Index::DEGNode *source, Index::DEGNode *target,
-                                int level, float e_dist, float s_dist, int tid)
+                                int level, float e_dist, float s_dist, int tid, UpdateMethod method)
   {
     std::unique_lock<std::mutex> lock(source->GetAccessGuard());
     std::vector<Index::DEGNeighbor> &neighbors = source->GetFriends();
@@ -1243,7 +1467,10 @@ namespace stkq
           DEGNNDescentNeighbor(neighbor.id_, neighbor.emb_distance_,
                                neighbor.geo_distance_, true, -1));
     }
-    a->DEG2NeighborOPT(source->GetId(), source->GetMaxM(), tempres, result, index->angle, tid);
+    if (method == UpdateMethod::Deg || method == UpdateMethod::DegFreshDiskann)
+      a->DEG2Neighbor(source->GetId(), source->GetMaxM(), tempres, result, tid);
+    else
+      a->DEG2NeighborOPT(source->GetId(), source->GetMaxM(), tempres, result, index->angle, tid);
     source->SetFriends(result);
   }
 

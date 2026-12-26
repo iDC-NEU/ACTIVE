@@ -1,6 +1,8 @@
 #include <builder.h>
 #include <set_para.h>
 #include <iostream>
+#include <update_method.h>
+#include <charconv>
 
 void DEG(stkq::Parameters &parameters)
 {
@@ -28,14 +30,46 @@ void DEG(stkq::Parameters &parameters)
 int main(int argc, char **argv)
 {
 
-    if (argc != 9)
+    if (argc < 9 || (argc - 9) % 2 != 0)
     {
-        std::cout << "./build vec_base_emb vec_base_loc graph_index ef(L) max_edges(R) threads max_emb_dis max_loc_dis"
-                    << std::endl;
-        exit(-1);
+        std::cerr << "./build_index vec_base_emb vec_base_loc graph_index ef(L) max_edges(R) threads max_emb_dis max_loc_dis"
+                  << " [--update-method active|deg|deg_freshdiskann] [--angle degrees]" << std::endl;
+        return 1;
     }
 
     stkq::Parameters parameters;
+    std::string method_name = "active";
+    int angle = 10;
+    try
+    {
+        for (int i = 9; i < argc; i += 2)
+        {
+            const std::string option = argv[i];
+            const std::string value = argv[i + 1];
+            if (option == "--update-method")
+                method_name = value;
+            else if (option == "--angle")
+            {
+                const auto end = value.data() + value.size();
+                const auto parsed = std::from_chars(value.data(), end, angle);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || value.front() == '-')
+                    throw std::invalid_argument("Angle must be a nonnegative integer");
+            }
+            else
+                throw std::invalid_argument("Unknown option " + option);
+        }
+        const auto method = stkq::parse_update_method(method_name);
+        if (method == stkq::UpdateMethod::Active && angle != 15 &&
+            (angle < 10 || angle > 90 || angle % 10 != 0))
+            throw std::invalid_argument("ACTIVE angles must be 10, 15, 20, 30, 40, 50, 60, 70, 80 or 90");
+        parameters.set<int>("pruneopt", method == stkq::UpdateMethod::Active ? 1 : 0);
+        parameters.set<int>("angle", angle);
+    }
+    catch (const std::invalid_argument &error)
+    {
+        std::cerr << error.what() << std::endl;
+        return 1;
+    }
     parameters.set<std::string>("exc_type", "build");
     parameters.set<std::string>("base_emb", argv[1]);
     parameters.set<std::string>("base_loc", argv[2]);

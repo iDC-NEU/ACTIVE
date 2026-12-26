@@ -1,1 +1,41 @@
+# Local editor and OS files
 .DS_Store
+/.vscode/
+
+# Python environments and caches
+/active/
+/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# CMake and compiled files
+/build/
+/cmake-build-*/
+.build/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+/Makefile
+/src/Makefile
+/test/Makefile
+*.o
+*.o.d
+*.a
+*.so
+/test/build_index
+/test/search
+/test/update
+/test/insert
+/test/mixed_workload_timeline
+
+# Local datasets and generated workloads
+/datasets/OpenImage/
+/datasets/CC3M/
+/datasets/Howto100M/
+/datasets/**/prepared/
+/datasets/**/prepared_ca_pfr/
+/datasets/**/prepared.long-term/
+/datasets/**/prepared.parameter-cl/
+/datasets/**/prepared.parameter-angle/

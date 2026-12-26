@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare alpha, static GT and separate cumulative insert/delete experiments."""
+"""Prepare alpha, static GT and insertion, deletion and sliding-window experiments."""
 import argparse
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -80,26 +80,39 @@ def generate(args):
         raise ValueError("rounds, k and threads must be positive")
     if not (0 <= args.alpha_min <= args.alpha_max <= 1):
         raise ValueError("Require 0 <= alpha-min <= alpha-max <= 1")
-    paths = {name: dataset / name for name in NAMES}
+    if args.modality1 == args.modality2:
+        raise ValueError("The two modalities must be different")
+    names = tuple(f"{split}_{kind}_emb.fvecs" for split in ("base", "query")
+                  for kind in (args.modality1, args.modality2))
+    paths = {name: dataset / name for name in names}
     info = {name: inspect_fvecs(path) for name, path in paths.items()}
-    n = info[NAMES[0]]["count"]
-    nq = info[NAMES[2]]["count"]
-    if info[NAMES[1]]["count"] != n or info[NAMES[3]]["count"] != nq:
+    n = info[names[0]]["count"]
+    nq = info[names[2]]["count"]
+    if info[names[1]]["count"] != n or info[names[3]]["count"] != nq:
         raise ValueError("Paired modality counts must agree")
-    if any(info[NAMES[i]]["dim"] != info[NAMES[i + 2]]["dim"] for i in (0, 1)):
+    if any(info[names[i]]["dim"] != info[names[i + 2]]["dim"] for i in (0, 1)):
         raise ValueError("Base/query dimensions must agree within each modality")
     try:
         rate = Decimal(args.update_rate)
-        batch_decimal = Decimal(n) * rate
     except InvalidOperation as exc:
         raise ValueError("Invalid update rate") from exc
-    if not rate.is_finite() or not 0 < rate <= 1 or batch_decimal != batch_decimal.to_integral_value():
-        raise ValueError("update-rate must give a positive integral batch (relative to FULL base)")
-    batch = int(batch_decimal)
+    if not rate.is_finite() or not 0 < rate <= 1:
+        raise ValueError("update-rate must be finite and in (0, 1]")
+    # Match C++ int num = base_count * update_rate: truncate the float product.
+    batch = int(n * float(rate))
+    if batch == 0:
+        raise ValueError("update-rate gives an empty batch; increase the rate or dataset size")
     initial = n // 2
-    if (batch <= 0 or initial < args.k or n - args.rounds * batch < args.k or
-            initial + args.rounds * batch > n):
-        raise ValueError("Not enough vectors for k, half-base insertion or requested update rounds")
+    if n - args.rounds * batch < args.k:
+        raise ValueError("Not enough vectors remain for k after the requested deletion rounds")
+    if not args.delete_only and (initial < args.k or initial + args.rounds * batch > n):
+        raise ValueError("Not enough vectors for k or the requested half-base insertion rounds")
+    if args.long_term_rounds < 0:
+        raise ValueError("long-term-rounds must be nonnegative")
+    long_term_rounds = 0 if args.delete_only else args.long_term_rounds
+    if long_term_rounds and (batch >= initial or initial + long_term_rounds * batch > n):
+        raise ValueError("Sliding window exceeds base capacity. Reduce --long-term-rounds or "
+                         "--update-rate, or set --long-term-rounds 0 to disable sliding updates")
     backend = args.backend.resolve() if args.backend else build_backend()
     output.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{output.name}-", dir=output.parent))
@@ -112,56 +125,86 @@ def generate(args):
                 value, = struct.unpack("<f", struct.pack("<f", rng.uniform(args.alpha_min, args.alpha_max)))
                 binary.write(struct.pack("<if", 1, value))
                 text.write(f"{qi} {value:.9g}\n")
-        insert_base = stage / "base_for_insert"
-        insert_base.mkdir()
-        for name in NAMES[:2]:
-            copy_prefix(paths[name], insert_base / name, initial * info[name]["record_bytes"])
+        if not args.delete_only:
+            insert_base = stage / "base_for_insert"
+            insert_base.mkdir()
+            for name in names[:2]:
+                copy_prefix(paths[name], insert_base / name, initial * info[name]["record_bytes"])
 
-        jobs = [{"file": "static_gt.ivecs", "active_range": [0, n]}]
+        if long_term_rounds:
+            sliding_base = stage / "base_for_long_term"
+            sliding_base.mkdir()
+            for name in names[:2]:
+                shutil.copyfile(insert_base / name, sliding_base / name)
+
+        static_gt = {"file": "static_gt.ivecs", "active_range": [0, n]}
+        jobs = [] if args.delete_only else [static_gt]
         experiments = {}
-        for mode in ("insert", "delete"):
+        for flag, mode in enumerate(("insert", "delete", "long_term")):
+            if args.delete_only and mode != "delete":
+                continue
+            rounds = long_term_rounds if mode == "long_term" else args.rounds
+            if not rounds:
+                continue
             (stage / mode / "traces").mkdir(parents=True)
             (stage / mode / "gt").mkdir()
             states, traces = [], []
-            for r in range(args.rounds + 1):
-                active = [0, initial + r * batch] if mode == "insert" else [r * batch, n]
+            for r in range(rounds + 1):
+                begin = 0 if mode == "insert" else r * batch
+                end = n if mode == "delete" else initial + r * batch
+                active = [begin, end]
                 job = {"file": f"{mode}/gt/round_{r:02d}.ivecs", "active_range": active}
                 jobs.append(job)
                 states.append({"after_updates": r, **job})
-                if r == args.rounds:
+                if r == rounds:
                     break
-                start = initial + r * batch if mode == "insert" else r * batch
                 trace = f"{mode}/traces/round_{r:02d}_trace.bin"
+                entry = {"file": trace, "count": batch, "gt_before": job["file"],
+                         "gt_after": f"{mode}/gt/round_{r + 1:02d}.ivecs"}
+                # A sliding trace has one count followed by deletions, then insertions.
+                if mode == "long_term":
+                    starts = [("delete_ids", begin), ("insert_ids", end)]
+                else:
+                    starts = [("ids", end if mode == "insert" else begin)]
                 with (stage / trace).open("wb") as stream:
                     stream.write(struct.pack("<i", batch))
-                    stream.write(struct.pack(f"<{batch}i", *range(start, start + batch)))
-                traces.append({"file": trace, "ids": [start, start + batch], "count": batch,
-                               "gt_before": job["file"],
-                               "gt_after": f"{mode}/gt/round_{r + 1:02d}.ivecs"})
-            experiments[mode] = {"id_flag": 0 if mode == "insert" else 1,
-                                 "states": states, "traces": traces}
+                    for key, start in starts:
+                        entry[key] = [start, start + batch]
+                        stream.write(struct.pack(f"<{batch}i", *range(start, start + batch)))
+                traces.append(entry)
+            experiments[mode] = {"id_flag": flag, "states": states, "traces": traces}
         job_path = stage / "jobs.tsv"
         with job_path.open("w") as stream:
             for job in jobs:
                 begin, end = job["active_range"]
                 stream.write(f"{begin}\t{end}\t{stage / job['file']}\n")
-        print(f"Base={n}, queries={nq}, initial insert base={initial}; "
-              f"{args.rounds} rounds x {batch} IDs per mode", flush=True)
-        subprocess.run([str(backend), *(str(paths[name]) for name in NAMES),
+        if args.delete_only:
+            print(f"Base={n}, queries={nq}, delete rounds={args.rounds}, batch={batch}", flush=True)
+        else:
+            print(f"Base={n}, queries={nq}, initial insert base={initial}; "
+                  f"insert/delete rounds={args.rounds}, sliding rounds={args.long_term_rounds}, batch={batch}", flush=True)
+        subprocess.run([str(backend), *(str(paths[name]) for name in names),
                         str(alpha_path), str(job_path), str(args.k), str(args.threads)], check=True)
         job_path.unlink()
         manifest = {
             "schema_version": 1, "dataset": str(dataset), "k": args.k,
-            "distance": "alpha * L2(img) + (1-alpha) * L2(text)",
+            "modalities": [args.modality1, args.modality2],
+            "distance": f"alpha * L2({args.modality1}) + (1-alpha) * L2({args.modality2})",
             "distance_note": "L2 = sqrt(sum((base-query)^2)); no normalization; ties by original ID",
             "id_ranges": "zero-based, half-open [begin,end); never renumbered",
             "alpha": {"file": "query_alpha.fvecs", "min": args.alpha_min, "max": args.alpha_max,
                       "seed": args.seed, "distribution": "uniform", "count": nq},
             "update_rate": str(rate), "update_rate_denominator": "full base count",
-            "batch_size": batch, "rounds": args.rounds, "base_for_insert_range": [0, initial],
+            "batch_size": batch, "batch_rounding": "truncate_float_product", "rounds": args.rounds,
             "inputs": {name: {**info[name], "sha256": sha256(path)} for name, path in paths.items()},
-            "static_gt": jobs[0], "experiments": experiments,
+            "experiments": experiments,
         }
+        manifest["long_term_rounds"] = long_term_rounds
+        if not args.delete_only:
+            manifest["static_gt"] = static_gt
+            manifest["base_for_insert_range"] = [0, initial]
+        if long_term_rounds:
+            manifest["base_for_long_term_range"] = [0, initial]
         manifest["outputs"] = {str(p.relative_to(stage)): {"bytes": p.stat().st_size, "sha256": sha256(p)}
                                for p in sorted(stage.rglob("*")) if p.is_file()}
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
@@ -175,11 +218,17 @@ def generate(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dataset", type=Path, nargs="?", default=HERE.parent / "datasets" / "oi_mini")
+    parser.add_argument("dataset", type=Path, nargs="?", default=HERE.parents[1] / "datasets" / "oi_mini")
+    parser.add_argument("--modality1", choices=("img", "text", "loc"), default="img")
+    parser.add_argument("--modality2", choices=("img", "text", "loc"), default="text")
     parser.add_argument("--output", type=Path, help="Default: DATASET/prepared; must not exist")
     parser.add_argument("--k", type=int, default=10)
     parser.add_argument("--rounds", type=int, default=10)
-    parser.add_argument("--update-rate", default="0.01", help="Fraction of FULL base per round")
+    parser.add_argument("--delete-only", action="store_true",
+                        help="Generate query weights and deletion inputs only")
+    parser.add_argument("--long-term-rounds", type=int, default=50,
+                        help="Sliding delete-then-insert rounds (default 50, disable with 0)")
+    parser.add_argument("--update-rate", default="0.01", help="Fraction of FULL base per round; batch = int(base_count * float(update_rate))")
     parser.add_argument("--alpha-min", type=float, default=0.0)
     parser.add_argument("--alpha-max", type=float, default=1.0)
     parser.add_argument("--seed", type=int, default=42)

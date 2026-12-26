@@ -5,6 +5,7 @@
 #include "index.h"
 #include "parameters.h"
 #include <future>
+#include <memory>
 namespace stkq
 {
     class IndexBuilder
@@ -40,7 +41,12 @@ namespace stkq
 
         IndexBuilder *init(TYPE type, bool debug = false);
 
-        IndexBuilder *update(TYPE type, unsigned id_flag, Parameters &parameters);
+        IndexBuilder *update(TYPE type, unsigned id_flag, Parameters &parameters,
+                             bool report_throughput = true);
+
+        std::shared_ptr<const SearchSnapshot> make_search_snapshot() const;
+        void search_one(unsigned query, unsigned L, unsigned K, const SearchSnapshot &snapshot,
+                        Index::VisitedList &visited, std::vector<unsigned> &result) const;
 
         IndexBuilder *update2search();
 

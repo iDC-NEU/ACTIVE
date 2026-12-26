@@ -192,6 +192,8 @@ namespace stkq
         void InitInner() override;
 
     private:
+        bool pruneopt_ = true;
+
         void SetConfigs();
 
         int GetRandomNodeLevel();
@@ -825,6 +827,8 @@ namespace stkq
         explicit ComponentSearchRouteDEG(Index *index) : ComponentSearchRoute(index) {}
 
         void RouteInner(unsigned query, std::vector<Index::Neighbor> &pool, std::vector<unsigned> &res) override;
+        void RouteOne(unsigned query, unsigned L, unsigned K, const SearchSnapshot &snapshot,
+                      Index::VisitedList &visited, std::vector<unsigned> &result);
         void RouteInner_test_for_prune(unsigned int query, std::vector<Index::Neighbor> &pool,
                                        std::vector<std::pair<unsigned int, unsigned int>> &res);
 
@@ -858,7 +862,8 @@ namespace stkq
         //                  size_t ef_search, std::vector<std::pair<Index::HnswNode*, float>> &result);
         void SearchAtLayer(unsigned qnode, Index::DEGNode *enterpoint, int level,
                            Index::VisitedList *visited_list,
-                           std::priority_queue<Index::DEG_FurtherFirst> &result);
+                           std::priority_queue<Index::DEG_FurtherFirst> &result,
+                           const SearchSnapshot *snapshot = nullptr, unsigned search_l = 0);
         // void SearchAtLayer(unsigned qnode, Index::DEGNode *enterpoint, int level,
         //                    Index::VisitedList *visited_list,
         //                    std::priority_queue<Index::DEG_FurtherFirst> &result,
