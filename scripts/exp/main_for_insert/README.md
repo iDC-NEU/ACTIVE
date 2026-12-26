@@ -1,5 +1,7 @@
 # Insertion comparison
 
+DEG and DEG_FreshDiskANN share the same incremental insertion strategy, so DEG represents both in this comparison.
+
 DEG and ACTIVE each load the same ACTIVE index over the first half of the base. Each method runs ten rounds. A batch contains 1% of the full base, rounded down.
 
 | Setting | Value |

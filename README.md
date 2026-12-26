@@ -105,7 +105,7 @@ The scripts are configured through environment variables. Common options are lis
 
 Deletion experiments compare all three methods. Insertion experiments compare DEG and ACTIVE, since DEG and DEG_FreshDiskANN share the same insertion procedure. Methods in each update experiment start from the same ACTIVE index.
 
-ACTIVE integrates the update baselines listed above. For multi-vector retrieval (MR), see DEG [1] and Wolverine [4].
+ACTIVE integrates the update baselines listed above. See [Supported Update Methods](scripts/operations/README.md#supported-update-methods) for command-line options and usage examples. For multi-vector retrieval (MR), see DEG [1] and Wolverine [4].
 
 ### Datasets
 

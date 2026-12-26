@@ -18,6 +18,7 @@ Choose two different modalities from `img`, `text` and `loc`. Each needs a `base
 
 The pipeline runs ACTIVE construction, search, deletion and insertion.
 It prepares static, insertion and deletion inputs.
+For DEG (RBR) and DEG_FreshDiskANN (NRBR), see [Supported Update Methods](operations/README.md#supported-update-methods).
 
 ACTIVE deletion requires `0 <= CL_1 <= CL_2 <= 1`. Internally, `delta_i = 1 - cl_i`.
 

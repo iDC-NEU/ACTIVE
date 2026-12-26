@@ -1,6 +1,6 @@
 # Deletion comparison
 
-DEG, DEG_FreshDiskANN and ACTIVE each load the same ACTIVE index over the full base. Each method runs ten rounds. A batch contains 1% of the full base, rounded down.
+DEG (RBR), DEG_FreshDiskANN (NRBR) and ACTIVE each load the same ACTIVE index over the full base. Each method runs ten rounds. A batch contains 1% of the full base, rounded down.
 
 | Setting | Value |
 | --- | --- |

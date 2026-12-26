@@ -1,12 +1,35 @@
-# Build, search and update
+# Build, Search and Update
 
-Run these commands from the repository root after [preparing the data](../data_tools/README.md). The default dataset is `datasets/oi_mini`.
+Run the commands below from the repository root after [preparing the data](../data_tools/README.md). The default dataset is `datasets/oi_mini`.
+
+## Supported Update Methods
+
+ACTIVE includes both update baselines evaluated in the paper. Use `--update-method` to select the index construction and update strategies. The default is `active`.
+
+| Method | `--update-method` | Index construction | Deletion | Insertion |
+| --- | --- | --- | --- | --- |
+| ACTIVE | `active` | ACTIVE | CA-PFR | ACTIVE |
+| DEG (RBR) | `deg` | DEG | RBR | DEG |
+| DEG_FreshDiskANN (NRBR) | `deg_freshdiskann` | DEG | NRBR | DEG |
+
+Both DEG variants use the same index construction and incremental insertion algorithms. They differ in how they repair the graph after deletions.
+
+Each command runs index construction, static search, deletion, insertion and result summarization for one method.
 
 ```bash
-bash scripts/operations/run_all.sh datasets/oi_mini
+# ACTIVE
+bash scripts/operations/run_all.sh datasets/oi_mini --update-method active
+
+# DEG (RBR)
+bash scripts/operations/run_all.sh datasets/oi_mini --update-method deg
+
+# DEG_FreshDiskANN (NRBR)
+bash scripts/operations/run_all.sh datasets/oi_mini --update-method deg_freshdiskann
 ```
 
-## Individual stages
+For the update baseline comparisons in the paper, all methods within each experiment start from the same ACTIVE index.
+
+## Individual Stages
 
 ```bash
 bash scripts/operations/build.sh    # Build or reuse full-base and insertion indexes
@@ -15,14 +38,17 @@ bash scripts/operations/delete.sh   # Deletion and evaluation
 bash scripts/operations/insert.sh   # Insertion and evaluation
 ```
 
-Use the same modalities, method and construction angle for each stage. Add `--dry-run` to preview commands. The default method is `active`. Both DEG methods use DEG pruning for construction and insertion and differ in deletion repair.
+Use the same modalities, method and construction angle for each stage. Add `--dry-run` to preview commands.
+
+The following example builds DEG indexes and evaluates NRBR deletion and DEG insertion.
 
 ```bash
-bash scripts/operations/build.sh datasets/oi_mini --update-method deg
-bash scripts/operations/delete.sh datasets/oi_mini --update-method deg
+bash scripts/operations/build.sh --update-method deg_freshdiskann
+bash scripts/operations/delete.sh --update-method deg_freshdiskann
+bash scripts/operations/insert.sh --update-method deg_freshdiskann
 ```
 
-## Index reuse
+## Index Reuse
 
 Each index has an `.inputs.json` file. Reuse requires matching input paths, sizes, timestamps, file identities and construction settings. The check uses metadata. If it fails, choose a fresh `RUN_DIR` to preserve the old index.
 
@@ -48,7 +74,7 @@ python3 scripts/operations/summarize.py /path/to/logs
 | --- | --- |
 | `CL_1=0.3333333333333333` | First CL threshold for ACTIVE deletion. Override with `--cl-1`. |
 | `CL_2=0.5` | Second CL threshold for ACTIVE deletion. Override with `--cl-2`. |
-| `UPDATE_METHOD=active` | Construction and update strategy. Choose `active`, `deg`, or `deg_freshdiskann`. The `--update-method` option overrides this variable. |
+| `UPDATE_METHOD=active` | See [Supported Update Methods](#supported-update-methods). The `--update-method` option overrides this variable. |
 | `MODALITY1=img`, `MODALITY2=text` | First and second modalities (`img`, `text`, or `loc`). Alternatively pass `--modality1` and `--modality2` to any stage. |
 | `DATASET_DIR` | Default `datasets/oi_mini`. |
 | `PREPARED_DIR` | Default `DATASET_DIR/prepared`. |
