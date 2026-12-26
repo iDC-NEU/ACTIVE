@@ -105,6 +105,8 @@ The scripts are configured through environment variables. Common options are lis
 
 Deletion experiments compare all three methods. Insertion experiments compare DEG and ACTIVE, since DEG and DEG_FreshDiskANN share the same insertion procedure. Methods in each update experiment start from the same ACTIVE index.
 
+ACTIVE integrates the update baselines listed above. For multi-vector retrieval (MR), see DEG [1] and Wolverine [4].
+
 ### Datasets
 
 We evaluate ACTIVE on five publicly available dual-vector datasets. Here, $D_x$ and $D_y$ are the dimensions of the two vector attributes. Each dataset has 1,000 query objects, except Caselaw, which has approximately 88,300.
@@ -179,6 +181,11 @@ Graph." *Proceedings of the ACM on Management of Data*, 3(1), Article 29,
 
 [3] Caselaw dataset preparation.
 [https://github.com/harsha-simhadri/big-ann-benchmarks/blob/main/dataset_preparation/caselaw_dataset.md](https://github.com/harsha-simhadri/big-ann-benchmarks/blob/main/dataset_preparation/caselaw_dataset.md)
+
+[4] Dawei Liu, Bolong Zheng, Ziyang Yue, Fuhao Ruan, Xiaofang Zhou, and Christian S. Jensen.
+"Wolverine: Highly Efficient Monotonic Search Path Repair for Graph-Based ANN Index Updates."
+*Proceedings of the VLDB Endowment*, 18(7), 2268–2280, March 2025.
+[https://doi.org/10.14778/3734839.3734860](https://doi.org/10.14778/3734839.3734860)
 
 ## Citation
 
